@@ -11,4 +11,16 @@ if [ ! -d "$DATA/.git" ] || ! touch "$DATA/.git/health" 2> /dev/null || ! rm -f 
     echo "$DATA cannot be written"
     exit 1
 fi
+if [ -s /tmp/source-empty ]; then
+    cat /tmp/source-empty
+    exit 1
+fi
+if [ -s "$DATA/.git/push-target" ]; then
+    echo "the branch was changed elsewhere: the history continues on $(cat "$DATA/.git/push-target")"
+    exit 1
+fi
+if [ -s /tmp/push-failed ]; then
+    echo "the push failed: $(cat /tmp/push-failed)"
+    exit 1
+fi
 echo Ok

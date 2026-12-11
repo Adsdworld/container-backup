@@ -93,8 +93,17 @@ one remote repository because each one writes its own branch only, so their
 histories never diverge. The instance name starts each commit message.
 
 With `BACKUP_REMOTE_URL` (`https://`), each copy is followed by a push of the
-branch, never forced. A rejected push, or an unreachable remote, makes the
-health check fail with the reason until a push succeeds again.
+branch, never forced. An unreachable remote, or a push refused for any reason
+other than a divergence (a wrong token, a protected branch), makes the health
+check fail with the reason until a push succeeds again; the copies stay in the
+local history meanwhile.
+
+When the branch was changed elsewhere (two instances configured with the same
+name, a manual commit), the push is rejected as a divergence. Nothing is forced
+and nothing is lost: the history is pushed to `<branch>-conflict-N`, with the
+first free `N`, and every later copy continues on that branch. The choice is kept in
+`/data/.git/push-target`. The health check fails, with the name of the conflict
+branch, until someone merges it and removes that file.
 
 | Variable | Default | Description |
 |---|---|---|

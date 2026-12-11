@@ -6,6 +6,7 @@ EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
 PUSH_FAILED=/tmp/push-failed
 SOURCE_EMPTY=/tmp/source-empty
 PUSH_ERROR=/tmp/push-error
+PUSH_TARGET=$DATA/.git/push-target
 BRANCH=${BACKUP_BRANCH:-${BACKUP_INSTANCE:-main}}
 
 export GIT_ALLOW_PROTOCOL=https:file
@@ -60,11 +61,35 @@ history_has_files() {
     [ -n "$(git_data ls-files | head -n 1)" ]
 }
 
+push_to() {
+    with_auth git_data push -q "$BACKUP_REMOTE_URL" "refs/heads/$BRANCH:refs/heads/$1" 2> "$PUSH_ERROR"
+}
+
+was_diverged() {
+    grep -qE 'rejected' "$PUSH_ERROR" && grep -qE 'non-fast-forward|fetch first' "$PUSH_ERROR"
+}
+
 push_branch() {
     remote_enabled || return 0
     git_data rev-parse -q --verify HEAD > /dev/null || return 0
-    if with_auth git_data push -q "$BACKUP_REMOTE_URL" "refs/heads/$BRANCH:refs/heads/$BRANCH" 2> "$PUSH_ERROR"; then
+    local target n
+    target=$(cat "$PUSH_TARGET" 2> /dev/null || echo "$BRANCH")
+    if push_to "$target"; then
         rm -f "$PUSH_FAILED"
+    elif was_diverged; then
+        n=1
+        while [ "$n" -le 100 ]; do
+            if push_to "$BRANCH-conflict-$n"; then
+                echo "$BRANCH-conflict-$n" > "$PUSH_TARGET"
+                rm -f "$PUSH_FAILED"
+                log "$target was changed elsewhere: the history now continues on $BRANCH-conflict-$n"
+                return
+            fi
+            was_diverged || break
+            n=$((n + 1))
+        done
+        tr '\n' ' ' < "$PUSH_ERROR" > "$PUSH_FAILED"
+        log "the push failed: $(cat "$PUSH_FAILED")"
     else
         tr '\n' ' ' < "$PUSH_ERROR" > "$PUSH_FAILED"
         log "the push failed: $(cat "$PUSH_FAILED")"

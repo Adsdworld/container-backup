@@ -92,9 +92,39 @@ git -C "$work/other" checkout -q a-2
 git -C "$work/other" -c user.name=x -c user.email=x@x commit -q --allow-empty -m foreign
 git -C "$work/other" push -q origin a-2
 echo more > "$work/a2-src/h.txt"
-wait_for "docker exec a2 backup-health | grep -q 'push failed'"
-check "a rejected push fails the health check" "$(docker exec a2 backup-health | grep -c 'push failed')" "1"
-check "a rejected push is never forced" "$(remote log -1 --format=%s a-2)" "foreign"
+if ! wait_for "remote rev-parse refs/heads/a-2-conflict-1"; then
+    docker logs a2 2>&1 | tail -n 12
+fi
+check "a diverged push goes to a conflict branch" "$(remote show a-2-conflict-1:h.txt 2> /dev/null)" "more"
+check "the diverged push never forces the original branch" "$(remote log -1 --format=%s a-2)" "foreign"
+check "the conflict branch keeps the earlier history" "$(remote show a-2-conflict-1:g.txt 2> /dev/null)" "world"
+check "a conflict is reported by the health check" "$(docker exec a2 backup-health | grep -c 'a-2-conflict-1')" "1"
+echo more2 > "$work/a2-src/h.txt"
+wait_for "[ \"\$(remote show a-2-conflict-1:h.txt)\" = more2 ]"
+check "later copies continue on the conflict branch" "$(remote show a-2-conflict-1:h.txt)" "more2"
+check "the original branch stays untouched" "$(remote log -1 --format=%s a-2)" "foreign"
+
+git clone -q "$work/remote.git" "$work/other2" 2> /dev/null
+git -C "$work/other2" checkout -q a-1
+git -C "$work/other2" -c user.name=x -c user.email=x@x commit -q --allow-empty -m foreign1
+git -C "$work/other2" push -q origin a-1
+git -C "$work/other2" push -q origin HEAD:refs/heads/a-1-conflict-1
+echo again > "$work/a1-src/k.txt"
+wait_for "remote rev-parse refs/heads/a-1-conflict-2"
+check "the first free conflict number is used" "$(remote show a-1-conflict-2:k.txt 2> /dev/null)" "again"
+
+git init -q --bare "$work/closed.git"
+printf '#!/bin/sh\necho denied >&2\nexit 1\n' > "$work/closed.git/hooks/pre-receive"
+chmod +x "$work/closed.git/hooks/pre-receive"
+mkdir -p "$work/a3-src" "$work/a3-data"
+echo shut > "$work/a3-src/s.txt"
+docker run -d --name a3 --label backup-test -e BACKUP_INTERVAL=2 -e BACKUP_INSTANCE=a-3 -e BACKUP_REMOTE_URL=/closed.git \
+    -v "$work/a3-data:/data" -v "$work/a3-src:/source:ro" -v "$work/closed.git:/closed.git" "$image" > /dev/null
+if ! wait_for "[ \"\$(docker exec a3 backup-health | grep -c 'push failed')\" = 1 ]"; then
+    docker logs a3 2>&1 | tail -n 8
+fi
+check "a push refused for another reason fails the health check" "$(docker exec a3 backup-health | grep -c 'push failed')" "1"
+check "the refused push keeps the data in the local history" "$(git -C "$work/a3-data" show HEAD:s.txt)" "shut"
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures failed"

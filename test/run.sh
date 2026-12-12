@@ -126,6 +126,35 @@ fi
 check "a push refused for another reason fails the health check" "$(docker exec a3 backup-health | grep -c 'push failed')" "1"
 check "the refused push keeps the data in the local history" "$(git -C "$work/a3-data" show HEAD:s.txt)" "shut"
 
+mkdir -p "$work/s1-src" "$work/s1-second" "$work/s1-data"
+echo memory > "$work/s1-src/m.txt"
+echo cookie > "$work/s1-second/c.txt"
+start_backup s1 s-1 -v "$work/s1-second:/second:ro" -e "BACKUP_SOURCES=agent/data=/source browser=/second"
+wait_for "remote rev-parse refs/heads/s-1"
+check "each folder has its place in one history" "$(remote ls-tree -r --name-only s-1 | tr '\n' ' ')" "agent/data/m.txt browser/c.txt "
+
+restore_both() {
+    docker run --rm --label backup-test -e MODE=restore -e BACKUP_INSTANCE=s-1 -e BACKUP_REMOTE_URL=/remote.git \
+        -e "BACKUP_SOURCES=agent/data=/one browser=/two" \
+        -v "$work/x-data:/data" -v "$work/x-one:/one" -v "$work/x-two:/two" -v "$work/remote.git:/remote.git" "$image" > /dev/null
+}
+mkdir -p "$work/x-one/empty/folder" "$work/x-two"
+restore_both
+check "a folder which only has empty directories is restored" "$(cat "$work/x-one/m.txt")" "memory"
+check "the second folder is restored" "$(cat "$work/x-two/c.txt")" "cookie"
+check "the restore mark is removed" "$(ls -A "$work/x-one" | grep -c restoring || true)" "0"
+
+docker run --rm --label backup-test --entrypoint sh -v "$work/x-one:/one" "$image" \
+    -c 'rm /one/m.txt && echo partial > /one/p.txt && mkdir /one/.restoring && : > /one/.restoring/.git'
+restore_both
+check "an interrupted restore is done again" "$(cat "$work/x-one/m.txt")" "memory"
+
+if docker run --rm --label backup-test -e BACKUP_SOURCES="a=/source a/b=/source" "$image" > /dev/null 2>&1; then
+    check "overlapping folders are refused" "accepted" "refused"
+else
+    check "overlapping folders are refused" "refused" "refused"
+fi
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures failed"
     exit 1

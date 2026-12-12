@@ -5,6 +5,7 @@ DATA=/data
 EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
 PUSH_FAILED=/tmp/push-failed
 SOURCE_EMPTY=/tmp/source-empty
+RESTORING=.restoring
 PUSH_ERROR=/tmp/push-error
 PUSH_TARGET=$DATA/.git/push-target
 BRANCH=${BACKUP_BRANCH:-${BACKUP_INSTANCE:-main}}
@@ -53,12 +54,12 @@ pull_branch() {
     git_data checkout -q -f -B "$BRANCH" FETCH_HEAD
 }
 
-source_is_empty() {
-    [ -z "$(ls -A "$SOURCE_FOLDER" 2> /dev/null)" ]
+has_no_file() {
+    [ -z "$(find "$1/" -mindepth 1 ! -type d ! -path "$1/$RESTORING/*" -print -quit 2> /dev/null)" ]
 }
 
 history_has_files() {
-    [ -n "$(git_data ls-files | head -n 1)" ]
+    [ -n "$(git_data ls-files -- "$1" | head -n 1)" ]
 }
 
 push_to() {
@@ -96,16 +97,29 @@ push_branch() {
     fi
 }
 
-copy_once() {
-    if source_is_empty && history_has_files && [ "${BACKUP_ALLOW_EMPTY:-0}" != 1 ]; then
-        echo "$SOURCE_FOLDER is empty while the history holds files" > "$SOURCE_EMPTY"
-        log "$SOURCE_FOLDER is empty while the history holds files: nothing copied, restore it or set BACKUP_ALLOW_EMPTY=1"
+copy_source() {
+    local folder=$1 path=$2
+    if [ -e "$path/$RESTORING" ]; then
+        log "$path is being restored: nothing copied"
         return
     fi
-    rm -f "$SOURCE_EMPTY"
-    if ! rsync -rlpt --delete --no-specials --no-devices --exclude .git "$SOURCE_FOLDER/" "$DATA/"; then
-        log "the copy is incomplete"
+    if has_no_file "$path" && history_has_files "$folder" && [ "${BACKUP_ALLOW_EMPTY:-0}" != 1 ]; then
+        echo "$path is empty while the history holds files" >> "$SOURCE_EMPTY"
+        log "$path is empty while the history holds files: nothing copied, restore it or set BACKUP_ALLOW_EMPTY=1"
+        return
     fi
+    mkdir -p "$DATA/$folder"
+    if ! rsync -rlpt --delete --no-specials --no-devices --exclude .git "$path/" "$DATA/$folder/"; then
+        log "the copy of $path is incomplete"
+    fi
+}
+
+copy_once() {
+    local i
+    rm -f "$SOURCE_EMPTY"
+    for i in "${!PATHS[@]}"; do
+        copy_source "${FOLDERS[$i]}" "${PATHS[$i]}"
+    done
     git_data add --all --force .
     if git_data diff --cached --quiet; then
         log "nothing changed"
@@ -131,7 +145,7 @@ run_backup() {
             git_data init -q -b "$BRANCH"
         fi
     fi
-    log "container started, image ${IMAGE_VERSION:-unknown}, branch $BRANCH, a copy of $SOURCE_FOLDER every ${BACKUP_INTERVAL:-300} s${BACKUP_REMOTE_URL:+, pushed to $BACKUP_REMOTE_URL}"
+    log "container started, image ${IMAGE_VERSION:-unknown}, branch $BRANCH, a copy of ${PATHS[*]} every ${BACKUP_INTERVAL:-300} s${BACKUP_REMOTE_URL:+, pushed to $BACKUP_REMOTE_URL}"
 
     while true; do
         start=$(date +%s)
@@ -143,7 +157,23 @@ run_backup() {
     done
 }
 
+restore_source() {
+    local folder=$1 path=$2
+    if [ ! -d "$DATA/$folder" ]; then
+        log "$BRANCH holds nothing for $path"
+        return
+    fi
+    mkdir -p "$path/$RESTORING" && : > "$path/$RESTORING/.git" || exit 1
+    rsync -rlpt --no-specials --no-devices --exclude .git "$DATA/$folder/" "$path/" || exit 1
+    if [ -n "${RESTORE_OWNER:-}" ]; then
+        chown -R "$RESTORE_OWNER" "$path" || exit 1
+    fi
+    rm -rf "${path:?}/$RESTORING" || exit 1
+    log "restored $BRANCH into $path"
+}
+
 run_restore() {
+    local i pending=()
     if ! remote_enabled; then
         log "BACKUP_REMOTE_URL is required to restore"
         exit 1
@@ -153,22 +183,53 @@ run_restore() {
         present) ;;
         *) log "the remote cannot be read"; exit 1 ;;
     esac
-    if ! source_is_empty; then
-        log "$SOURCE_FOLDER is not empty: nothing restored"
-        exit 0
-    fi
+    for i in "${!PATHS[@]}"; do
+        if [ -e "${PATHS[$i]}/$RESTORING" ] || has_no_file "${PATHS[$i]}"; then
+            pending+=("$i")
+        else
+            log "${PATHS[$i]} is not empty: nothing restored"
+        fi
+    done
+    [ "${#pending[@]}" -gt 0 ] || exit 0
     pull_branch || { log "the branch $BRANCH could not be fetched"; exit 1; }
-    rsync -rlpt --no-specials --no-devices --exclude .git "$DATA/" "$SOURCE_FOLDER/" || exit 1
-    if [ -n "${RESTORE_OWNER:-}" ]; then
-        chown -R "$RESTORE_OWNER" "$SOURCE_FOLDER" || exit 1
+    for i in "${pending[@]}"; do
+        restore_source "${FOLDERS[$i]}" "${PATHS[$i]}"
+    done
+}
+
+read_sources() {
+    local item folder path other
+    FOLDERS=()
+    PATHS=()
+    if [ -z "${BACKUP_SOURCES:-}" ]; then
+        FOLDERS=(.)
+        PATHS=("$SOURCE_FOLDER")
+        return
     fi
-    log "restored $BRANCH into $SOURCE_FOLDER"
+    for item in $BACKUP_SOURCES; do
+        folder=${item%%=*}
+        path=${item#*=}
+        if [[ "$item" != *=/* ]] || ! [[ "$folder" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]]; then
+            log "BACKUP_SOURCES: $item is not folder=/path"
+            exit 1
+        fi
+        for other in "${FOLDERS[@]}"; do
+            if [[ "$folder/" == "$other/"* || "$other/" == "$folder/"* ]]; then
+                log "BACKUP_SOURCES: the folders $other and $folder overlap"
+                exit 1
+            fi
+        done
+        FOLDERS+=("$folder")
+        PATHS+=("$path")
+    done
 }
 
 if [ "$BRANCH" != "${BRANCH#-}" ] || ! git check-ref-format --branch "$BRANCH" > /dev/null 2>&1; then
     log "$BRANCH is not a valid branch name"
     exit 1
 fi
+
+read_sources
 
 case "${MODE:-backup}" in
     backup) run_backup ;;

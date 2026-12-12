@@ -43,9 +43,19 @@ services:
 | Variable | Default | Description |
 |---|---|---|
 | `BACKUP_INTERVAL` | `300` | Seconds between the starts of two copies. |
-| `SOURCE_FOLDER` | `/source` | The folder whose content is copied. |
+| `SOURCE_FOLDER` | `/source` | The folder whose content is copied, to the root of the history. |
+| `BACKUP_SOURCES` | | Several folders, as `folder=/path` separated by spaces, used instead of `SOURCE_FOLDER`. |
 
 An invalid `BACKUP_INTERVAL` stops the container.
+
+## Several folders
+
+```
+BACKUP_SOURCES=agent/data=/agent/data browser=/browser
+```
+
+Each path is copied into its folder of `/data`, and one commit holds them all. The folders cannot overlap. The same
+variable restores each folder into its path. Without it, `SOURCE_FOLDER` is copied to the root.
 
 ## Health check
 
@@ -137,8 +147,9 @@ initContainers:
       - { name: RESTORE_OWNER, value: "1000:1000" }
 ```
 
-It does nothing when the branch does not exist yet (a first start), or when
-`SOURCE_FOLDER` already holds files. It fails, so that the pod does not start on
+It does nothing when the branch does not exist yet (a first start), and leaves alone a folder which already holds
+files. Empty directories do not count. While it copies, the folder holds `.restoring/`: an interrupted restore is
+done again at the next run, and nothing is backed up from that folder meanwhile. It fails, so that the pod does not start on
 empty data, when the remote cannot be read. `RESTORE_OWNER` (`uid:gid`) sets the
 owner of the restored files. The `.git` folders of the copied folders are not
 part of the history, so they are not restored.

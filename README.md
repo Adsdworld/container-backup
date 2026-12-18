@@ -154,6 +154,15 @@ empty data, when the remote cannot be read. `RESTORE_OWNER` (`uid:gid`) sets the
 owner of the restored files. The `.git` folders of the copied folders are not
 part of the history, so they are not restored.
 
+## Ecosystem
+
+Part of a set of containers around [container-agent-claude](https://github.com/Adsdworld/container-agent-claude),
+which runs Claude Code as an autonomous agent in a Docker container or on Kubernetes:
+
+- [container-browser](https://github.com/Adsdworld/container-browser): a browser the agent drives, with a profile a person signs in to once
+- [container-firewall](https://github.com/Adsdworld/container-firewall): restricts the network of the agent's container
+- [container-agent-to-agent](https://github.com/Adsdworld/container-agent-to-agent): lets other agents reach it over the A2A protocol
+
 ## License
 
 Apache-2.0
